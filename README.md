@@ -280,6 +280,8 @@ export DEEPSEEK_API_KEY=sk-xxxx
 6. 預設只貼一則摘要（`inline-comments: false`，`v1.6.0` 起）；開了行內留言也最多 8 則（`--max-inline 8`），其餘摺進摘要
 7. prompt 前綴穩定（rubric 放檔案、固定順序）→ 吃到 cache hit 價（1/30）
 
+另外有一個要自己打開的：`exclude-paths`（`v1.7.0` 起），指定的檔案不送審，適合文件多的 repo。設定見 USAGE「客製」一節。
+
 > 第 5 項的門檻是為 `deepseek-v4-pro` 校準的（它自評落在 0.7–0.9）。
 > **改用 flash 就要把 `--min-confidence` 降到 0.6**：flash 自評普遍落在 0.55–0.75，
 > 實測 5 筆只有 1 筆過得了 0.7 的門檻，被擋掉的其中一筆還是真的安全問題。
