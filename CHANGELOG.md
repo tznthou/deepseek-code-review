@@ -11,6 +11,11 @@
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-22
+
+> **minor，只加不改**：collect 段多一個選用的 input `exclude-paths`，指定的檔案不送審。
+> 引用 `@v1` 的 repo 沒設就跟以前完全一樣。
+
 ### Added
 
 - `reusable-ai-review-collect.yml` 新增 input `exclude-paths`：不送審的檔案，一行一個 glob（`**/*.md`），
@@ -602,7 +607,8 @@
   方式導入，不必複製腳本也不必複製 rubric。
 - `USAGE.md`：三步驟導入說明與可直接複製的 caller 範本。
 
-[Unreleased]: https://github.com/tznthou/deepseek-code-review/compare/v1.6.0...HEAD
+[Unreleased]: https://github.com/tznthou/deepseek-code-review/compare/v1.7.0...HEAD
+[1.7.0]: https://github.com/tznthou/deepseek-code-review/compare/v1.6.0...v1.7.0
 [1.6.0]: https://github.com/tznthou/deepseek-code-review/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/tznthou/deepseek-code-review/compare/v1.4.1...v1.5.0
 [1.4.1]: https://github.com/tznthou/deepseek-code-review/compare/v1.4.0...v1.4.1
