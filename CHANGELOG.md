@@ -11,6 +11,12 @@
 
 ## [Unreleased]
 
+### Docs
+
+- `exclude-paths` 的說明等 `v1` 移到 `v1.7.0` 之後才補：USAGE「客製」加一節（寫法、跟 `.gitignore` 的差別、
+  排除不等於保密、跟 `paths-ignore` 的分工），參數表加一列，「這套不會幫你做的事」那條改掉「目前沒有這個設定」；
+  README「省錢的七個開關」後面補一句。
+
 ## [1.7.0] - 2026-12-22
 
 > **minor，只加不改**：collect 段多一個選用的 input `exclude-paths`，指定的檔案不送審。

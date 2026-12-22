@@ -478,6 +478,31 @@ recall 會掉；分開呼叫、只留標了編號的，違反規則的抓得多�
 對錯——`v1.4.0` 那次量到，在 0.7 門檻下不成立的 finding 仍有 71% 會被貼成行內留言（成立的是 95%，合成標的，
 見 CHANGELOG 1.4.0）。本 repo 真實 PR 上的成立情況見 README §4.8。
 
+### （選用）指定的檔案不送審（`v1.7.0` 起）
+
+文件多的 PR，大半的 token 會花在文件上，還可能撞到 `max-diff-bytes` 的上限，後面的程式碼反而沒審到。
+在 **collect** 那支加 `exclude-paths`，列出來的檔案就不送：
+
+```yaml
+  collect:
+    uses: tznthou/deepseek-code-review/.github/workflows/reusable-ai-review-collect.yml@v1
+    with:
+      exclude-paths: |
+        **/*.md
+        !docs/SPEC.md
+```
+
+* 一行一個 glob，從 repo 根目錄寫起，開頭不加 `/`。`**/*.md` 包含根目錄的檔，`*.md` 只有根目錄的。
+* `!` 開頭的一律保留，跟順序無關（跟 `.gitignore` 不同）。`#` 開頭的整行是註解，不支援寫在行尾。
+* 改名的檔，新舊任一個路徑被排除，那一邊的內容就不送。
+* 規則在整個 repo 都對不到檔時，run 上會有一則警告，多半是寫錯：對不到的檔會照樣送出去。
+* **排除不等於保密**：內容不送，但 diff 尾巴會列出被排除的檔名（最多 20 個），讓模型知道那是刻意的，
+  不要當成漏改來報。
+* 排除之後就審不到了，包括「程式改了、文件沒跟著改」這類問題。要拿來對照的規格檔，用 `!` 留下來。
+* PR 的檔案全部被排除時不會呼叫 API，PR 上只會貼一則「此 PR 沒有可審查的程式碼變更」。
+
+跟 `paths-ignore` 的分工：`paths-ignore` 決定整個 workflow 跑不跑，`exclude-paths` 決定跑的時候送哪些檔。
+
 ---
 
 ## 其他可調的地方
@@ -546,6 +571,7 @@ gh workflow run eval-filter.yml \
 | input | 預設 | 說明 |
 |---|---|---|
 | `max-diff-bytes` | `400000` | 在檔案邊界截斷，不會切半個 hunk |
+| `exclude-paths` | `''` | 不送審的檔案，一行一個 glob（`v1.7.0` 起）。留空＝全部送。見上面「客製」一節 |
 
 ---
 
@@ -583,11 +609,11 @@ workflow 的建議做法）。⚠️ **`reusable-ai-review-post.yml` 與 `reusab
   目前沒有依作者跳過的選項（draft PR 預設會跳過：`skip-draft` 預設 `true`）。
 * **大 PR 只審前 400 KB。** diff 超過 `max-diff-bytes`（預設 400000）時會在檔案邊界截斷，
   截斷點之後的檔案不會被審（見上面「其他可調的地方」）。
-* **不會幫你挑哪些檔案送出去。** 想讓純文件 PR 不跑，可以在 `ai-review-collect.yml` 的
+* **預設不會幫你挑哪些檔案送出去。** 想讓純文件 PR 不跑，可以在 `ai-review-collect.yml` 的
   `pull_request` 底下加 `paths-ignore`（例如 `['**/*.md', 'docs/**']`）。但它只決定這次跑不跑：
   PR 裡只要有一個檔案不在忽略清單內，整個 PR 照樣觸發（[GitHub 文件](https://docs.github.com/en/actions/writing-workflows/workflow-syntax-for-github-actions)：
   「If any path names do not match patterns in `paths-ignore` … the workflow will run」），
-  而且送出去的是整份 diff，被忽略的那些檔案也在裡面。目前沒有「送出前排除某些路徑」的設定。
+  而且送出去的是整份 diff，被忽略的那些檔案也在裡面。要讓它們不送，用 `exclude-paths`（見上面「客製」一節）。
 * **fork PR 的隔離路徑只驗過兩條。** 2026-09-21 實測通過的是「PR 改不動受信任段」
   與「artifact 內容不被採信」——那兩條不分 fork 還是同 repo 分支，行為相同（見 README §5）。
   **還沒驗的是 fork 專屬的部分**：外部貢獻者的核可政策實際跑起來長什麼樣。
