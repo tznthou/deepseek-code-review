@@ -13,6 +13,8 @@ import json
 import os
 import pathlib
 import re
+import shutil
+import subprocess
 import sys
 import tempfile
 import textwrap
@@ -1068,6 +1070,88 @@ def main() -> int:
           and "NO_INLINE=(--no-inline)" in step_post
           and '"${NO_INLINE[@]}"' in step_post,
           step_post[-500:])
+
+    print("[23] collect 的 exclude-paths：真的跑那段 script，不設時逐位元組不變")
+    # 直接從 workflow 抽出 run 區塊，在暫存 repo 裡用 bash 跑：這段邏輯只存在 yml 裡，
+    # 檢查字串有沒有出現抓不到「排除錯檔」這種問題。
+    wf_collect = (ROOT / ".github/workflows/reusable-ai-review-collect.yml").read_text(encoding="utf-8")
+    step_collect = workflow_step(wf_collect, "產生 diff 與 metadata（只做資料處理，不執行 PR 的程式碼）")
+    script = textwrap.dedent(indented_block(step_collect, "run: |").split("\n", 1)[1])
+    with tempfile.TemporaryDirectory() as td:
+        repo = pathlib.Path(td) / "repo"
+        repo.mkdir()
+        git_env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+        for who in ("AUTHOR", "COMMITTER"):
+            git_env |= {f"GIT_{who}_NAME": "t", f"GIT_{who}_EMAIL": "t@example.com"}
+
+        def git(*args: str) -> bytes:
+            return subprocess.run(["git", *args], cwd=repo, env=git_env, check=True, capture_output=True).stdout
+
+        def write(names: list[str], text: str) -> None:
+            for name in names:
+                (repo / name).parent.mkdir(parents=True, exist_ok=True)
+                (repo / name).write_text(text, encoding="utf-8")
+
+        lines20 = "".join(f"line {n}\n" for n in range(20))
+        git("init", "-q", "-b", "main")
+        write(["LICENSE", "README.md", "docs/SPEC.md", "docs/OLD.md", "docs/sub/說明 一.md", "src/a.rs", "z.rs"], lines20)
+        git("add", "-A")
+        git("commit", "-qm", "base")
+        base_sha = git("rev-parse", "HEAD").decode().strip()
+        git("mv", "docs/OLD.md", "docs/NEW.md")
+        write(["README.md", "docs/SPEC.md", "docs/NEW.md", "docs/sub/說明 一.md", "src/a.rs", "z.rs"], lines20 + "changed\n")
+        git("add", "-A")
+        git("commit", "-qm", "head")
+        plain = git("diff", "--unified=3", f"{base_sha}...HEAD")
+
+        def collect(exclude: str, limit: int = 400000) -> tuple[int, bytes, str]:
+            shutil.rmtree(repo / "out", ignore_errors=True)
+            env = {**git_env, "LIMIT": str(limit), "EXCLUDE": exclude, "RUNNER_TEMP": td,
+                   "PR_NUMBER": "1", "PR_HEAD_SHA": "h", "PR_BASE_REF": "main", "PR_HEAD_REPO": "o/r",
+                   "PR_TITLE": "t", "PR_CHANGED_FILES": "6", "PR_ADDITIONS": "6", "PR_DELETIONS": "0"}
+            body = script.replace("${{ github.event.pull_request.base.sha }}", base_sha)
+            # GitHub 的預設 shell 就是 bash -e
+            done = subprocess.run(["bash", "-e", "-c", body], cwd=repo, env=env, capture_output=True, text=True)
+            made = repo / "out/pr.diff"
+            return done.returncode, made.read_bytes() if made.exists() else b"", done.stdout + done.stderr
+
+        def files(diff: bytes) -> list[str]:
+            return [ln.split(" b/", 1)[-1] for ln in diff.decode().splitlines() if ln.startswith("diff --git ")]
+
+        check("新 input 預設是空字串", "default: ''" in indented_block(wf_collect, "exclude-paths:"))
+        rc, got, log = collect("")
+        check("不設：跟原本的 git diff 逐位元組相同", rc == 0 and got == plain, log[-300:])
+        rc, got, log = collect("**/*.md\n")
+        check("**/*.md：只剩程式碼；改名的檔新舊內容都不送",
+              rc == 0 and files(got) == ["src/a.rs", "z.rs"] and got.count(b"\n-") == got.count(b"\n--- "), files(got))
+        tail = got.decode().splitlines()[-1]
+        check("尾巴寫明排除了哪些檔（改名算新舊兩個）",
+              tail.startswith("[excluded] 5 changed files") and '"docs/OLD.md"' in tail and '"docs/sub/說明 一.md"' in tail, tail)
+        check("標記不影響行號解析",
+              poster.parse_valid_lines(got.decode()) == {
+                  k: v for k, v in poster.parse_valid_lines(plain.decode()).items() if k.endswith(".rs")})
+        for order in ("**/*.md\n!docs/SPEC.md", "# 註解\n!docs/SPEC.md\n\n  **/*.md  "):
+            rc, got, log = collect(order)
+            check(f"! 開頭的保留，跟順序無關：{order.split()[0]} 在前",
+                  rc == 0 and files(got) == ["docs/SPEC.md", "src/a.rs", "z.rs"] and '"docs/SPEC.md"' not in got.decode()
+                  and "::warning::" not in log, (files(got), log[-300:]))
+        rc, got, log = collect("LICENSE")
+        check("這個 PR 沒改到規則涵蓋的檔：內容跟不設一樣，沒有標記也沒有警告",
+              rc == 0 and got == plain and "::warning::" not in log, log[-300:])
+        for rules, bad in (("/docs/**", "/docs/**"), ("**/*.md\n!doc/SPEC.md", "doc/SPEC.md")):
+            rc, got, log = collect(rules)
+            check(f"規則在整個 repo 都對不到檔（多半是寫錯）：警告點名 {bad}",
+                  rc == 0 and log.count("::warning::") == 1 and f"exclude-paths 的 {bad} 在" in log, log[-400:])
+        rc, got, log = collect("**")
+        check("全部排除：diff 是空的（post 段會跳過、不呼叫 API）", rc == 0 and got == b"" and "::notice::" in log, log[-300:])
+        # 上限算的是「diff ＋ 標記」：剛好放得下就不截，少 1 byte 就要截，而且截掉的不是標記
+        full = collect("**/*.md")[1]
+        rc, got, log = collect("**/*.md", limit=len(full))
+        check("diff 加標記剛好等於上限：不截斷", rc == 0 and got == full, got.decode()[-300:])
+        rc, got, log = collect("**/*.md", limit=len(full) - 1)
+        check("少 1 byte：在檔案邊界截斷，兩個標記都在",
+              rc == 0 and files(got) == ["src/a.rs"] and f"[truncated] diff exceeded {len(full) - 1} bytes".encode() in got
+              and got.rstrip().splitlines()[-1].startswith(b"[excluded]"), got.decode()[-500:])
 
     print()
     if failures:
