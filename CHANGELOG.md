@@ -11,6 +11,18 @@
 
 ## [Unreleased]
 
+### Added
+
+- `reusable-ai-review-collect.yml` 新增 input `exclude-paths`：不送審的檔案，一行一個 glob（`**/*.md`），
+  `!` 開頭的一律保留、跟順序無關，`#` 開頭是註解。預設留空，沒設的 caller 送出的 diff 逐位元組不變。
+  文件多的 PR 大半的 token 花在文件上，還會撞到 `max-diff-bytes`，被截掉的是排在後面的程式碼：
+  兩個真實 PR 排除 `**/*.md` 之後，diff 從 398 KB（已截斷）降到 82 KB、從 388 KB 降到 67 KB。
+  - 改名的檔新舊兩個路徑都排除：只排除新路徑的話，git 會把舊檔當成刪除，整份舊內容照樣送出去。
+  - diff 尾巴加一行 `[excluded]`，寫明少了哪些檔：模型只看得到 diff，不講的話，它會把「文件沒跟著改」當成漏改。
+  - 規則在整個 repo 都對不到檔時印警告（例如寫成 `/docs/**`）：git 不會報錯，那些檔會照樣送出去。
+  - 全部的檔都被排除時 diff 是空的，post 段照原本的行為跳過、不呼叫 API。
+  - USAGE 與 README 的說明等 `v1` 移到含這個 input 的版本之後才補：提早寫的話，照做的 caller 會 startup_failure。
+
 ### Docs
 
 - `inline-comments` 的說明等 `v1` 移到 `v1.6.0` 之後才補：USAGE「客製」加一節（怎麼打開、打開之後的行為、

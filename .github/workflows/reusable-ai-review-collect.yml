@@ -22,6 +22,11 @@ on:
         required: false
         type: number
         default: 400000
+      exclude-paths:
+        description: 不送審的檔案，一行一個 glob（`**/*.md`）；`!` 開頭的一律保留，跟順序無關。留空＝全部送
+        required: false
+        type: string
+        default: ''
       skip-draft:
         description: draft PR 是否跳過
         required: false
@@ -50,6 +55,7 @@ jobs:
       - name: 產生 diff 與 metadata（只做資料處理，不執行 PR 的程式碼）
         env:
           LIMIT: ${{ inputs.max-diff-bytes }}
+          EXCLUDE: ${{ inputs.exclude-paths }}
           # 攻擊者可控的值一律走環境變數，不要進 inline script 的展開路徑
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
@@ -80,7 +86,52 @@ jobs:
           fi
 
           # 前面兩道已經把「取不到 base」擋掉了，這裡不再用 `|| true` 吞錯誤
-          git diff --unified=3 "$BASE"...HEAD > out/pr.diff
+          export MARK="$RUNNER_TEMP/excluded-mark"
+          : > "$MARK"
+          if [ -z "$EXCLUDE" ]; then
+            git diff --unified=3 "$BASE"...HEAD > out/pr.diff
+          else
+            # 排除後在 diff 尾巴寫明少了哪些檔：模型只看得到 diff，不講的話，
+            # 它會把「改了行為卻沒改文件」當成漏改來報。
+            python3 - "$BASE...HEAD" <<'EXCLUDE'
+          import json, os, pathlib, subprocess, sys
+
+          def git(*args):
+              return subprocess.run(["git", *args], check=True, stdout=subprocess.PIPE).stdout
+
+          def changed(globs):
+              # --no-renames：改名要新舊兩個路徑都列出來。只排除新路徑的話，
+              # git 看到的是「舊檔被刪」，整份舊內容照樣送出去。
+              if not globs:
+                  return set()
+              specs = [":(top,glob)" + g for g in globs]
+              return set(git("diff", "--name-only", "--no-renames", "-z", sys.argv[1], "--", *specs).split(b"\0")) - {b""}
+
+          rules = [line.strip() for line in os.environ["EXCLUDE"].splitlines()]
+          rules = [r for r in rules if r.strip("! ") and not r.startswith("#")]
+          drop = [r for r in rules if not r.startswith("!")]
+          keep = [r[1:].strip() for r in rules if r.startswith("!")]
+          for g in drop + keep:
+              # 寫錯的 glob（例如 `/docs/**`）git 不會報錯，只是對不到檔，那些檔就照樣送出去
+              if not git("ls-files", "--", ":(top,glob)" + g) and not changed([g]):
+                  print(f"::warning::exclude-paths 的 {g} 在這個 repo 裡對不到任何檔案，請檢查寫法（從 repo 根目錄寫起，開頭不加 /）")
+          out = sorted(changed(drop) - changed(keep))
+          diff = git("diff", "--unified=3", sys.argv[1], "--", ":/", *(b":(top,exclude,literal)" + f for f in out))
+          pathlib.Path("out/pr.diff").write_bytes(diff)
+          print(f"exclude-paths：排除 {len(out)} 個檔，剩下的 diff {len(diff)} bytes")
+          for f in out:
+              print("  -", json.dumps(os.fsdecode(f), ensure_ascii=False))
+          if out and not diff:
+              print("::notice::這個 PR 的變更全都在 exclude-paths 裡，不會送出任何內容")
+          elif out:
+              # 檔名是 PR 作者取的，用 JSON 字串框起來，換行之類的字元才跑不出這一行
+              names = ", ".join(json.dumps(f.decode("utf-8", "replace"), ensure_ascii=False) for f in out[:20])
+              more = f" and {len(out) - 20} more" if len(out) > 20 else ""
+              pathlib.Path(os.environ["MARK"]).write_text(
+                  f"\n[excluded] {len(out)} changed files are left out of this diff on purpose"
+                  f" (do not report them as missing changes): {names}{more}\n", encoding="utf-8")
+          EXCLUDE
+          fi
 
           if [ ! -s out/pr.diff ]; then
             echo "::warning::diff 是空的（base 與 head 之間沒有差異）。後續的 AI review 不會有東西可看。"
@@ -95,11 +146,15 @@ jobs:
           LIMIT = int(os.environ['LIMIT'])
           p = pathlib.Path('out/pr.diff')
           raw = p.read_bytes()
-          if len(raw) > LIMIT:
-              cut = raw.rfind(b'\ndiff --git ', 0, LIMIT)
-              kept = raw[:cut + 1] if cut > 0 else raw[:LIMIT]
-              p.write_bytes(kept + b'\n[truncated] diff exceeded %d bytes\n' % LIMIT)
+          mark = pathlib.Path(os.environ['MARK']).read_bytes()  # 沒排除任何檔時是空的
+          room = max(LIMIT - len(mark), 0)  # 先替排除標記留位置，截斷才不會把它切掉
+          if len(raw) > room:
+              cut = raw.rfind(b'\ndiff --git ', 0, room)
+              kept = raw[:cut + 1] if cut > 0 else raw[:room]
+              p.write_bytes(kept + b'\n[truncated] diff exceeded %d bytes\n' % LIMIT + mark)
               print(f'[warn] diff {len(raw)} bytes -> {len(kept)} bytes (在檔案邊界截斷)')
+          elif mark:
+              p.write_bytes(raw + mark)
           TRUNC
 
           # ⚠️ PR 標題與分支名是**攻擊者可控**的字串。
